@@ -1,48 +1,42 @@
 ﻿using BepInEx;
+using BepInEx.Unity.IL2CPP;
 using DrakiaXYZ.BigBrain.Patches;
-using DrakiaXYZ.BigBrain.VersionChecker;
 using System;
+using System.Diagnostics;
 
 namespace DrakiaXYZ.BigBrain
 {
-    [BepInPlugin("xyz.drakia.bigbrain", "DrakiaXYZ-BigBrain", "1.5.0")]
-#if !DEBUG
-    [BepInDependency("com.SPT.core", "4.1.0")]
-#endif
-    internal class BigBrainPlugin : BaseUnityPlugin
+    [BepInPlugin("xyz.drakia.bigbrain", "DrakiaXYZ-BigBrain", BuildInfo.Version)]
+    [BepInDependency("com.sptushonka.core", BepInDependency.DependencyFlags.HardDependency)]
+    internal class BigBrainPlugin : BasePlugin
     {
         // This needs to be initialized because other mods could interact with BrainManager before this plugin has loaded
         internal static BepInEx.Logging.ManualLogSource BigBrainLogger { get; private set; } = new BepInEx.Logging.ManualLogSource("DrakiaXYZ-BigBrain");
 
-        public void Awake()
+        public override void Load()
         {
-            Logger.LogInfo("Loading: DrakiaXYZ-BigBrain");
-            BigBrainLogger = Logger;
+            Log.LogInfo("Loading: DrakiaXYZ-BigBrain");
+            BigBrainLogger = Log;
 
-            if (!TarkovVersion.CheckEftVersion(Logger, Info, Config))
+            int tarkovBuild = FileVersionInfo.GetVersionInfo(BepInEx.Paths.ExecutablePath).FilePrivatePart;
+            if (tarkovBuild != BuildInfo.TarkovBuild)
             {
-                throw new Exception($"Invalid EFT Version");
+                throw new Exception($"This version of BigBrain was built for Tarkov {BuildInfo.TarkovBuild}, but you are running {tarkovBuild}. Please download the correct version");
             }
 
             try
             {
-                new BotBaseBrainActivatePatch().Enable();
-                new BotBrainCreateLogicNodePatch().Enable();
-
-                new BotBaseBrainUpdatePatch().Enable();
-                new BotAgentUpdatePatch().Enable();
-
-                new BotBaseBrainActivateLayerPatch().Enable();
-
+                // The wrappers register with il2cpp on first use in raid. Registering them here, before the game
+                // initialises, leaves the item factory without presets and breaks profile selection
                 new BotStandartBotBrainActivatePatch().Enable();
             }
             catch (Exception ex)
             {
-                Logger.LogError($"{GetType().Name}: {ex}");
+                Log.LogError($"{GetType().Name}: {ex}");
                 throw;
             }
 
-            Logger.LogInfo("Completed: DrakiaXYZ-BigBrain");
+            Log.LogInfo("Completed: DrakiaXYZ-BigBrain");
         }
     }
 }

@@ -3,7 +3,6 @@ using EFT;
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Reflection;
 
 namespace DrakiaXYZ.BigBrain.Brains
 {
@@ -48,7 +47,8 @@ namespace DrakiaXYZ.BigBrain.Brains
         internal Dictionary<Type, int> CustomLogics = new Dictionary<Type, int>();
         internal List<Type> CustomLogicList = new List<Type>();
         internal List<ExcludeLayerInfo> ExcludeLayers = new List<ExcludeLayerInfo>();
-        internal Dictionary<IPlayer, BotOwner> ActivatedBots = new Dictionary<IPlayer, BotOwner>();
+        // Keyed by profile id. An interop wrapper is not a stable dictionary key
+        internal Dictionary<string, BotBrainState> ActivatedBots = new Dictionary<string, BotBrainState>();
         internal List<ExcludedLayerInfo> ExcludedLayers = new List<ExcludedLayerInfo>();
 
         // Allow modders to access read-only collections of the brain layers added/removed and custom logics used by bots
@@ -56,8 +56,6 @@ namespace DrakiaXYZ.BigBrain.Brains
         public static IReadOnlyDictionary<Type, int> CustomLogicsReadOnly => Instance.CustomLogics.ToDictionary(i => i.Key, i => i.Value);
         public static IReadOnlyList<ExcludeLayerInfo> ExcludeLayersReadOnly => Instance.ExcludeLayers.AsReadOnly();
         public static int ExcludedLayerCount => Instance.ExcludeLayers.Count;
-
-        private static FieldInfo _strategyField = Utils.GetFieldByType(typeof(AICoreAgent<BotLogicDecision>), typeof(AICoreStrategy<>));
 
         // Hide the constructor so we can have this as a guaranteed singleton
         private BrainManager() { }
@@ -117,15 +115,17 @@ namespace DrakiaXYZ.BigBrain.Brains
             public string BrainName { get; private set; }
             public string LayerName { get; private set; }
             public int Index { get; private set; }
+            public bool WasActive { get; private set; }
 
             public WildSpawnType Role => BotOwner.Profile.Info.Settings.Role;
 
-            public ExcludedLayerInfo(BotOwner botOwner, AICoreLayer<BotLogicDecision> layer, string brainName, int index)
+            public ExcludedLayerInfo(BotOwner botOwner, AICoreLayer<BotLogicDecision> layer, string brainName, int index, bool wasActive)
             {
                 BotOwner = botOwner;
                 Layer = layer;
                 BrainName = brainName;
                 Index = index;
+                WasActive = wasActive;
 
                 LayerName = layer.Name();
             }
@@ -176,14 +176,14 @@ namespace DrakiaXYZ.BigBrain.Brains
                     continue;
                 }
 
-                foreach (BotOwner botOwner in Instance.ActivatedBots.Values)
+                foreach (BotBrainState state in Instance.ActivatedBots.Values)
                 {
-                    if ((botOwner == null) || botOwner.IsDead)
+                    if ((state.BotOwner == null) || state.BotOwner.IsDead)
                     {
                         continue;
                     }
 
-                    botOwner.RemoveLayerForBot(excludeLayer);
+                    state.BotOwner.RemoveLayerForBot(excludeLayer);
                 }
             }
         }
@@ -211,19 +211,19 @@ namespace DrakiaXYZ.BigBrain.Brains
             Instance.ExcludeLayers.RemoveAllWithOneOrMoreOfEachSetting(layerName, brainNames, roles);
 
             // Restore the layer for all applicable bots that have already spawned
-            foreach (BotOwner botOwner in Instance.ActivatedBots.Values)
+            foreach (BotBrainState state in Instance.ActivatedBots.Values)
             {
-                if ((botOwner == null) || botOwner.IsDead)
+                if ((state.BotOwner == null) || state.BotOwner.IsDead)
                 {
                     continue;
                 }
 
-                if (!botOwner.IsAffectedBySettings(brainNames, roles))
+                if (!state.BotOwner.IsAffectedBySettings(brainNames, roles))
                 {
                     continue;
                 }
 
-                botOwner.RestoreLayerForBot(layerName);
+                state.BotOwner.RestoreLayerForBot(layerName);
             }
         }
 
@@ -264,19 +264,15 @@ namespace DrakiaXYZ.BigBrain.Brains
          **/
         public static object GetActiveLayer(BotOwner botOwner)
         {
-            if (botOwner?.Brain?.Agent == null)
-            {
-                return null;
-            }
-
-            BaseBrain botBrainStrategy = _strategyField.GetValue(botOwner.Brain.Agent) as BaseBrain;
+            BaseBrain botBrainStrategy = botOwner?.Brain?.BaseBrain;
             if (botBrainStrategy == null)
             {
                 return null;
             }
 
-            AICoreLayer<BotLogicDecision> activeLayer = botBrainStrategy.CurLayerInfo;
-            if (activeLayer is CustomLayerWrapper customLayerWrapper)
+            AICoreLayer<BotLogicDecision> activeLayer = botBrainStrategy.CurLayer;
+            CustomLayerWrapper customLayerWrapper = Instance.GetState(botOwner)?.FindLayer(activeLayer);
+            if (customLayerWrapper != null)
             {
                 return customLayerWrapper.CustomLayer();
             }
@@ -291,18 +287,64 @@ namespace DrakiaXYZ.BigBrain.Brains
          **/
         public static object GetActiveLogic(BotOwner botOwner)
         {
-            if (botOwner == null)
+            var agent = botOwner?.Brain?.Agent;
+            if (agent == null)
             {
                 return null;
             }
 
-            AICoreNode activeLogic = CustomLayerWrapper.GetLogicInstance(botOwner);
-            if (activeLogic is CustomLogicWrapper customLogicWrapper)
+            CustomLogicWrapper customLogicWrapper = Instance.GetState(botOwner)?.CurrentLogic();
+            if (customLogicWrapper != null)
             {
                 return customLogicWrapper.CustomLogic();
             }
 
+            agent._nodesDictionary.TryGetValue(agent.LastResult().Action, out AICoreNode activeLogic);
             return activeLogic;
+        }
+
+        internal BotBrainState GetState(BotOwner botOwner)
+        {
+            ActivatedBots.TryGetValue(botOwner.ProfileId, out BotBrainState state);
+            return state;
+        }
+
+        internal void OnBrainActivated(BotOwner botOwner)
+        {
+            BaseBrain brain = botOwner.Brain.BaseBrain;
+            string profileId = botOwner.ProfileId;
+
+            // Zone migration rebuilds the brain mid raid and activates the same bot again
+            bool reactivated = ActivatedBots.TryGetValue(profileId, out BotBrainState previous);
+            if (reactivated)
+            {
+                previous.Dispose();
+                ExcludedLayers.RemoveAll(excluded => excluded.BotOwner == botOwner);
+            }
+
+            BotBrainState state = new BotBrainState(botOwner, brain);
+            ActivatedBots[profileId] = state;
+
+            foreach (LayerInfo layerInfo in CustomLayers.Values)
+            {
+                if (!layerInfo.AffectsBot(botOwner))
+                {
+                    continue;
+                }
+
+#if DEBUG
+                BigBrainPlugin.BigBrainLogger.LogDebug($"  Injecting {layerInfo.customLayerType.Name}({layerInfo.customLayerId}) with priority {layerInfo.customLayerPriority}");
+#endif
+                state.AddLayer(layerInfo);
+            }
+
+            brain.OnLayerChangedTo += state.OnLayerChanged;
+            botOwner.RemoveAllExcludedLayers();
+
+            if (!reactivated)
+            {
+                botOwner.GetPlayer.OnPlayerDeadOrUnspawn += player => ActivatedBots.Remove(profileId);
+            }
         }
     }
 }

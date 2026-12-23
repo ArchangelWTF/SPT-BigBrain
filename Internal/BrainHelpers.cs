@@ -53,9 +53,10 @@ namespace DrakiaXYZ.BigBrain.Internal
             }
 
             // Get all brain layers the bot currently has
-            Dictionary<int, AICoreLayer<BotLogicDecision>> botBrainLayerDictionary = botOwner.Brain.BaseBrain._layers;
+            var botBrainLayerDictionary = botOwner.Brain.BaseBrain._layers;
 
-            int layerIndexToRemove = -1;
+            // A brain can hold several layers with the same name
+            List<int> layerIndexesToRemove = new List<int>();
 
             foreach (int index in botBrainLayerDictionary.Keys)
             {
@@ -69,7 +70,8 @@ namespace DrakiaXYZ.BigBrain.Internal
 #endif
 
                 // Remove the brain layer from the bot's brain
-                layerIndexToRemove = index;
+                layerIndexesToRemove.Add(index);
+                bool wasActive = botOwner.Brain.BaseBrain.IsLayerActive(botBrainLayerDictionary[index]);
                 botOwner.Brain.BaseBrain.DeactivateLayer(index);
                 
                 // Ensure there is no longer a brain layer of the same type in the bot's brain
@@ -79,15 +81,13 @@ namespace DrakiaXYZ.BigBrain.Internal
                 }
 
                 // Cache the removed layer so it can be restored later if needed
-                BrainManager.Instance.ExcludedLayers.Add(new BrainManager.ExcludedLayerInfo(botOwner, botBrainLayerDictionary[index], botOwner.Brain.BaseBrain.ShortName(), index));
-                
-                break;
+                BrainManager.Instance.ExcludedLayers.Add(new BrainManager.ExcludedLayerInfo(botOwner, botBrainLayerDictionary[index], botOwner.Brain.BaseBrain.ShortName(), index, wasActive));
             }
 
-            // If a matching layer was found, remove it from the bot's brain-layer dictionary. This is not done in method_3.
-            if (layerIndexToRemove > -1)
+            // DeactivateLayer keeps the layers in the dictionary
+            foreach (int index in layerIndexesToRemove)
             {
-                botBrainLayerDictionary.Remove(layerIndexToRemove);
+                botBrainLayerDictionary.Remove(index);
             }
         }
 
@@ -104,7 +104,7 @@ namespace DrakiaXYZ.BigBrain.Internal
             }
 
             // Get all brain layers the bot currently has
-            Dictionary<int, AICoreLayer<BotLogicDecision>> botBrainLayerDictionary = botOwner.Brain.BaseBrain._layers;
+            var botBrainLayerDictionary = botOwner.Brain.BaseBrain._layers;
 
             List<BrainManager.ExcludedLayerInfo> restoredLayers = new List<BrainManager.ExcludedLayerInfo>();
 
@@ -126,7 +126,7 @@ namespace DrakiaXYZ.BigBrain.Internal
                 }
 
                 // Add the brain layer back to the bot's brain
-                if (!botOwner.Brain.BaseBrain.TryAddLayer(excludedLayer.Index, excludedLayer.Layer, true))
+                if (!botOwner.Brain.BaseBrain.TryAddLayer(excludedLayer.Index, excludedLayer.Layer, excludedLayer.WasActive))
                 {
                     throw new InvalidOperationException($"Cannot restore '{excludedLayer.LayerName}' for {botOwner.name}. Failed to add layer.");
                 }

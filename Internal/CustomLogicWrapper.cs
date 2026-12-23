@@ -1,30 +1,45 @@
 ﻿using DrakiaXYZ.BigBrain.Brains;
 using EFT;
+using Il2CppInterop.Runtime.Injection;
 using System;
 
 namespace DrakiaXYZ.BigBrain.Internal
 {
-    internal class CustomLogicWrapper : MoveNode<CoreActionResultParams>
+    // Derives from AICoreNode because the generic body of MoveNode is shared by every node type
+    internal class CustomLogicWrapper : AICoreNode
     {
-        private CustomLogic customLogic;
+        private readonly CustomLogic customLogic;
 
-        public CustomLogicWrapper(Type logicType, BotOwner bot) : base(bot)
+        private bool started;
+
+        public CustomLogicWrapper(IntPtr pointer) : base(pointer) { }
+
+        public CustomLogicWrapper(Type logicType, BotOwner bot) : base(ClassInjector.DerivedConstructorPointer<CustomLogicWrapper>())
         {
+            ClassInjector.DerivedConstructorBody(this);
+            ClassInjector.InvokeBaseConstructor<AICoreNode>(this);
             customLogic = (CustomLogic)Activator.CreateInstance(logicType, new object[] { bot });
         }
 
-        public override void UpdateNodeByBrain(CoreActionResultParams data)
+        public override void UpdateNodeByMain(CoreActionResultParams lastResultData)
         {
-            customLogic.Update((CustomLayer.ActionData)data);
-        }
+            if (!started)
+            {
+                started = true;
+                customLogic.Start();
+            }
 
-        public void Start()
-        {
-            customLogic.Start();
+            customLogic.Update(ActionDataCarrier.Unwrap(lastResultData));
         }
 
         public void Stop()
         {
+            if (!started)
+            {
+                return;
+            }
+
+            started = false;
             customLogic.Stop();
         }
 

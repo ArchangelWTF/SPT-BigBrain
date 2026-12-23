@@ -1,10 +1,7 @@
-﻿using BepInEx.Logging;
-using DrakiaXYZ.BigBrain.Brains;
+﻿using DrakiaXYZ.BigBrain.Brains;
 using EFT;
-using HarmonyLib;
+using Il2CppInterop.Runtime.Injection;
 using System;
-using System.Reflection;
-using System.Collections;
 
 namespace DrakiaXYZ.BigBrain.Internal
 {
@@ -12,15 +9,19 @@ namespace DrakiaXYZ.BigBrain.Internal
     {
         private static int _currentLogicId = BrainManager.START_LOGIC_ID;
 
-        protected ManualLogSource Logger;
         private readonly CustomLayer customLayer;
-        private AICoreActionEnd endAction = new AICoreActionEnd("Base logic", true);
-        private AICoreActionEnd continueAction = new AICoreActionEnd(null, false);
+        private readonly BotBrainState state;
+        private readonly AICoreActionEnd endAction = new AICoreActionEnd("Base logic", true);
+        private readonly AICoreActionEnd continueAction = new AICoreActionEnd(null, false);
 
-        public CustomLayerWrapper(Type customLayerType, BotOwner bot, int priority) : base(bot, priority)
+        public CustomLayerWrapper(IntPtr pointer) : base(pointer) { }
+
+        public CustomLayerWrapper(Type customLayerType, BotBrainState state, int priority) : base(ClassInjector.DerivedConstructorPointer<CustomLayerWrapper>())
         {
-            Logger = BepInEx.Logging.Logger.CreateLogSource(GetType().Name);
-            customLayer = (CustomLayer)Activator.CreateInstance(customLayerType, new object[] { bot, priority });
+            ClassInjector.DerivedConstructorBody(this);
+            ClassInjector.InvokeBaseConstructor<BaseLogicLayer>(this, state.BotOwner, priority);
+            this.state = state;
+            customLayer = (CustomLayer)Activator.CreateInstance(customLayerType, new object[] { state.BotOwner, priority });
         }
 
         public override AICoreActionResult<BotLogicDecision, CoreActionResultParams> GetDecision()
@@ -31,10 +32,6 @@ namespace DrakiaXYZ.BigBrain.Internal
             {
                 throw new ArgumentException($"Custom logic type {action.Type.FullName} must inherit CustomLogic");
             }
-//#if DEBUG
-//            Logger.LogDebug($"{botOwner_0.name} NextAction: {action.Type.FullName}");
-//            Logger.LogDebug($"    Reason: {action.Reason}");
-//#endif
 
             customLayer.CurrentAction = action;
 
@@ -45,7 +42,11 @@ namespace DrakiaXYZ.BigBrain.Internal
                 BrainManager.Instance.CustomLogicList.Add(action.Type);
             }
 
-            return new AICoreActionResult<BotLogicDecision, CoreActionResultParams>((BotLogicDecision)logicId, action.Reason, action.Data);
+            BotLogicDecision decision = (BotLogicDecision)logicId;
+            state.EnsureLogicNode(decision, action.Type);
+
+            CoreActionResultParams data = action.Data == null ? null : new ActionDataCarrier(action.Data);
+            return new AICoreActionResult<BotLogicDecision, CoreActionResultParams>(decision, action.Reason, data);
         }
 
         public override string Name()
@@ -97,34 +98,12 @@ namespace DrakiaXYZ.BigBrain.Internal
         private void StopCurrentLogic()
         {
             customLayer.CurrentAction = null;
-            CustomLogicWrapper logicInstance = GetLogicInstance(_owner) as CustomLogicWrapper;
-            if (logicInstance != null)
-            {
-                logicInstance.Stop();
-            }
-        }
-
-        static internal AICoreNode GetLogicInstance(BotOwner botOwner)
-        {
-            // Sanity check
-            if (botOwner == null || botOwner.Brain?.Agent == null)
-            {
-                return null;
-            }
-
-            BotLogicDecision logicDecision = botOwner.Brain.Agent.LastResult().Action;
-            if (botOwner.Brain.Agent._nodesDictionary.TryGetValue(logicDecision, out var logicInstance))
-            {
-                return logicInstance;
-            }
-
-            return null;
+            state.CurrentLogic()?.Stop();
         }
 
         internal CustomLayer CustomLayer()
         {
             return customLayer;
         }
-
     }
 }

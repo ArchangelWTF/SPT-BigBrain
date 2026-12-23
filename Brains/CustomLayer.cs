@@ -40,7 +40,10 @@ namespace DrakiaXYZ.BigBrain.Brains
             }
         }
 
-        public class ActionData : CoreActionResultParams
+        /// <summary>
+        ///     Data handed from a layer's action to its logic. Plain managed data that the wrapper carries through the agent
+        /// </summary>
+        public class ActionData
         {
 
         }
