@@ -1,0 +1,106 @@
+name: Release
+
+on:
+  push:
+    tags:
+      # Version tags with a leading "v", e.g. v2.0.0
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to build (with or without leading v, e.g. v2.0.0)'
+        required: true
+
+env:
+  MOD_NAME: DrakiaXYZ-BigBrain
+  SPT_VERSION: '5.0'
+  PLUGIN_DIR: BepInEx/plugins
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Determine version
+        id: version
+        shell: bash
+        env:
+          RAW: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.version || github.ref_name }}
+        run: |
+          # Tag is v-prefixed (e.g. v2.0.0); strip the v for the DLL version and zip name
+          VERSION="${RAW#v}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Building version $VERSION (tag v$VERSION)"
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Determine Tarkov build
+        id: tarkov
+        run: echo "build=$(dotnet msbuild "$MOD_NAME.csproj" -getProperty:TarkovBuild)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore
+        run: dotnet restore
+
+      - name: Build (Release)
+        run: dotnet build --configuration Release --no-restore -p:Version=${{ steps.version.outputs.version }}
+
+      - name: Package
+        id: package
+        shell: bash
+        run: |
+          mkdir -p "Build/$PLUGIN_DIR"
+          cp "bin/Release/$MOD_NAME.dll" "Build/$PLUGIN_DIR/"
+          cp LICENSE "Build/$PLUGIN_DIR/$MOD_NAME-LICENSE.txt"
+          ZIP_NAME="$MOD_NAME-${{ steps.version.outputs.version }}-SPT$SPT_VERSION.zip"
+          # Zip the contents of Build so the archive root holds BepInEx/... (standard SPT layout)
+          ( cd Build && zip -r "../$ZIP_NAME" . )
+          echo "zip=$ZIP_NAME" >> "$GITHUB_OUTPUT"
+          echo "dll=Build/$PLUGIN_DIR/$MOD_NAME.dll" >> "$GITHUB_OUTPUT"
+
+      - name: VirusTotal scan
+        id: vt
+        uses: crazy-max/ghaction-virustotal@v5
+        with:
+          vt_api_key: ${{ secrets.VIRUSTOTAL_API_KEY }}
+          files: ${{ steps.package.outputs.dll }}
+
+      - name: Build release notes
+        id: notes
+        shell: bash
+        env:
+          VT_ANALYSIS: ${{ steps.vt.outputs.analysis }}
+        run: |
+          {
+            echo "notes<<EOF"
+            echo "# This release is for SPT $SPT_VERSION (Tarkov ${{ steps.tarkov.outputs.build }})"
+            echo ""
+            echo "## BigBrain ${{ steps.version.outputs.version }}"
+            echo ""
+            echo "_Changelog goes here._"
+            echo ""
+            echo "### VirusTotal"
+            # The action outputs "filepath=url"
+            echo "- [\`$MOD_NAME.dll\`](${VT_ANALYSIS#*=})"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Create draft release
+        uses: softprops/action-gh-release@v3
+        with:
+          draft: true
+          name: ${{ steps.version.outputs.tag }}
+          tag_name: ${{ steps.version.outputs.tag }}
+          body: ${{ steps.notes.outputs.notes }}
+          files: ${{ steps.package.outputs.zip }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
